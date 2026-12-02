@@ -24,6 +24,7 @@ import com.divyanshu.knowledgehub.domain.model.DocumentUploadStatus;
 
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.UUID;
 
@@ -181,17 +182,24 @@ public class DataRepositoryAdapter implements DataRepository {
     }
 
     @Override
-    public List<Document> findRelevantDocuments(float[] queryEmbeddings, UUID workspaceId) {
-        log.info("Finding relevant chunks for workspaceId: {} with similarity threshold 0.75", workspaceId);
+    public List<Document> findRelevantDocuments(float[] queryEmbeddings, String query, UUID workspaceId) {
+        log.info("Finding top 10 relevant chunks for workspaceId: {}", workspaceId);
         try {
             String vectorString = toVectorString(queryEmbeddings);
-            List<Object[]> rows = jpaChunkRepository.findByWorkspaceIdAboveSimilarityThreshold(
-                    vectorString, workspaceId, 0.75
-            );
-            log.info("Found {} chunks above similarity threshold for workspaceId: {}", rows.size(), workspaceId);
-            return rows.stream()
-                    .map(this::mapRowToDocument)
-                    .toList();
+            List<Object[]> rows = jpaChunkRepository.findTopKByWorkspaceId(vectorString, query, workspaceId, 10, 0.35);
+            log.info("Found {} chunks for workspaceId: {}", rows.size(), workspaceId);
+
+            // Deduplicate by documentId — rows are ordered by similarity so the first occurrence
+            // of each document is always its best-matching chunk.
+            LinkedHashMap<UUID, Document> seen = new LinkedHashMap<>();
+            for (Object[] row : rows) {
+                Document doc = mapRowToDocument(row);
+                seen.putIfAbsent(doc.getId(), doc);
+            }
+
+            List<Document> results = new ArrayList<>(seen.values());
+            log.info("Returning {} distinct documents for workspaceId: {}", results.size(), workspaceId);
+            return results;
         } catch (DataAccessException e) {
             throw new DatabaseException("Error finding relevant documents for workspace: " + workspaceId, e);
         }
@@ -222,12 +230,19 @@ public class DataRepositoryAdapter implements DataRepository {
         String contentHash = row[8] != null ? row[8].toString() : null;
         String uploadedReference = row[9] != null ? row[9].toString() : null;
         DocumentUploadStatus status = row[10] != null ? DocumentUploadStatus.valueOf(row[10].toString()) : null;
-        Instant createdAt = row[11] != null ? ((java.sql.Timestamp) row[11]).toInstant() : null;
-        Instant updatedAt = row[12] != null ? ((java.sql.Timestamp) row[12]).toInstant() : null;
+        Instant createdAt = toInstant(row[11]);
+        Instant updatedAt = toInstant(row[12]);
 
         Chunks matchingChunk = new Chunks(chunkId, null, chunkText, chunkIndex, null, createdAt, updatedAt);
 
         return new Document(documentId, workspaceId, title, sourceUrl, type, contentHash, uploadedReference, status, createdAt, updatedAt, List.of(matchingChunk));
+    }
+
+    private Instant toInstant(Object value) {
+        if (value == null) return null;
+        if (value instanceof Instant instant) return instant;
+        if (value instanceof java.sql.Timestamp ts) return ts.toInstant();
+        throw new IllegalArgumentException("Cannot convert to Instant: " + value.getClass());
     }
 
     private Document mapToDomain(DocumentEntity docEntity) {

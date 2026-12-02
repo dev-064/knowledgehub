@@ -19,5 +19,5 @@ public interface DataRepository {
 
     void updateDocumentStatus(UUID documentId, DocumentUploadStatus status, String uploadedUrl);
 
-    List<Document> findRelevantDocuments(float[] queryEmbeddings, UUID workspaceId);
+    List<Document> findRelevantDocuments(float[] queryEmbeddings, String query, UUID workspaceId);
 }
